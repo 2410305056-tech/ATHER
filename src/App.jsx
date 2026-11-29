@@ -263,7 +263,7 @@ const SESSION_KEY = 'aether_standalone_session_v1';
 const DEFAULT_GEMINI_KEY = ''; // key lives on the AETHER backend now — paste a personal key here only as an offline fallback
 // AETHER OS backend (auth + vault sync + KRONOS AI proxy).
 // Override anytime from the browser console: localStorage.setItem('aether_api_url', 'https://...')
-const API_URL = localStorage.getItem('aether_api_url') || 'http://localhost:4001';
+const API_URL = localStorage.getItem('aether_api_url') || import.meta.env.VITE_API_URL || 'https://aether-os-api.onrender.com';
 
 const getTodayDateStr = () => new Date().toISOString().split('T')[0];
 
