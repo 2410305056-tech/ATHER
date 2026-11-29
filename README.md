@@ -1,41 +1,48 @@
 # AETHER OS — Gym Command Center
 
-Single-file gym training app: 7-day split tracker, protein/water logging, REST timer, plate calculator, and **KRONOS AI** (Gemini-powered coach that can add food, exercises, and tasks by command).
+React (Vite) gym training app: 7-day split tracker, protein/water logging, REST timer, plate calculator, consistency matrix with 7-day trend, and **KRONOS AI** (Gemini-powered coach that can add food, exercises, and tasks by command).
 
-Built with React 18 + Tailwind (CDN), no build step required.
+Full-stack: this frontend talks to the **aether-backend** (Express + Supabase Postgres) for auth, cross-device vault sync, and the KRONOS AI proxy. Works offline against localStorage when the backend is unreachable.
+
+## Stack
+
+- React 18 + Vite, Tailwind CSS (Inter / JetBrains Mono)
+- Backend: `aether-backend` repo — deploy on Render (Blueprint included there)
+- Database: Supabase Postgres (`aether_users`, `aether_vaults`, `aether_ai_logs`)
 
 ## Run locally
 
 ```bash
-node serve.js        # http://localhost:8080
+npm install
+npm run dev        # http://localhost:5174
 ```
 
-or any static server:
+Backend (separate repo):
 
 ```bash
-npx serve .
+npm install && npm run db:migrate && npm start   # :4001
 ```
 
-## Deploy to Vercel
+The frontend defaults its API to `http://localhost:4001` (or `VITE_API_URL` / `localStorage.aether_api_url` to override).
 
-1. Push this repo to GitHub (already done: `2410305056-tech/ATHER`).
-2. Go to [vercel.com/new](https://vercel.com/new) and import the `ATHER` repo.
-3. Framework preset: **Other** (Vercel auto-detects static). No build command, no output directory — defaults are correct.
-4. Click **Deploy**. Done — you get a `*.vercel.app` URL.
+## Deploy
 
-## KRONOS AI setup
+- **Frontend (Vercel):** import this repo → framework auto-detects Vite → deploy.
+- **Backend (Render):** Blueprint deploy of the `aether-backend` repo; fill `DATABASE_URL` and `GEMINI_API_KEY` when prompted.
 
-KRONOS uses the Google Gemini API. Paste your API key in the app's KRONOS settings panel — it is saved per-user in your browser vault. If no key is set, the offline deterministic fallback engine handles commands.
+## KRONOS AI
 
-Get a free key: [Google AI Studio](https://aistudio.google.com/apikey)
-
-> ⚠️ The model used is `gemini-flash-lite-latest` — a stable alias that always points to Google's newest fast model, so it never breaks on model retirement.
+KRONOS calls the backend's `/api/ai/chat` proxy — the Gemini key lives server-side only. Model: `gemini-flash-lite-latest` (stable alias, never breaks on model retirement). Personal-key and offline fallback engines are built in.
 
 ## Structure
 
 ```
-├── index.html      # the entire app (React + Tailwind, single file)
-├── serve.js        # zero-dependency local dev server
-├── vercel.json     # Vercel config (security headers, cache policy)
-└── README.md
+├── index.html              # Vite entry
+├── src/
+│   ├── main.jsx            # React root
+│   ├── App.jsx             # the app (state, vault sync, views)
+│   ├── brand.jsx           # logos + icon set
+│   └── index.css           # Tailwind + base styles
+├── public/                 # manifest.json, favicon
+└── vercel.json             # deploy config (SPA rewrites, cache, headers)
 ```
