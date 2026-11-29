@@ -395,7 +395,7 @@
     const VAULT_PREFIX = 'aether_standalone_vault_v1';
     const REGISTRY_KEY = 'aether_standalone_registry_v1';
     const SESSION_KEY = 'aether_standalone_session_v1';
-    const DEFAULT_GEMINI_KEY = 'AQ.Ab8RN6KncjtjghPT0oltqud3L4UXBBcEMD6D3pCOsk_Q4rM0FQ';
+    const DEFAULT_GEMINI_KEY = 'AQ.Ab8RN6L4eLAFIOJzmeD5m_mfx74S63q7dJoGPFJ22trsce3qDw';
 
     const getTodayDateStr = () => new Date().toISOString().split('T')[0];
 
@@ -825,7 +825,7 @@
 
         try {
           const res = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiApiKey.trim())}`,
+            `https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent?key=${encodeURIComponent(geminiApiKey.trim())}`,
             {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
