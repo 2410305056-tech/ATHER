@@ -36,6 +36,30 @@
 | 📈 **Progress** | 7-day volume bars · PR radar · bodyweight trend · ⚡ weekly AI report |
 | 🔒 **Vault** | Strict per-account isolation · offline service worker · armored hydration · on-screen error overlay |
 
+## 📁 STRUCTURE — FULL-STACK MONOREPO
+
+```
+ATHER/
+├── index.html · vercel.json · public/     # frontend (PWA + service worker)
+├── src/                                   # React OS: vault · KRONOS · progress
+└── backend/                               # Node/Express API
+    ├── server.js · db.js · render.yaml
+    └── scripts/ (schema.sql · migrate.js · verify.js)
+```
+
+## 🚀 RUN IT
+
+```bash
+# ⚙️ Backend — port 4001
+cd backend && npm install
+cp .env.example .env        # fill DATABASE_URL, JWT_SECRET, GEMINI_API_KEY,
+node scripts/migrate.js     #   GOOGLE_CLIENT_ID, ALLOWED_GOOGLE_EMAILS
+node server.js
+
+# 🖥️ Frontend — port 5174
+npm install && npx vite --port 5174
+```
+
 ## 🔐 AUTH — ONE OWNER ONLY
 
 | Step | What happens |
