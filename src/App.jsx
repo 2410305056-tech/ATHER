@@ -370,6 +370,12 @@ function App() {
     '2026-11-27': 91,
     '2026-11-28': 85
   });
+  // Progressive-overload engine: per-date workout log { 'YYYY-MM-DD': { [exerciseName]: { muscle, volume, topWeight, topReps } } }
+  const [workoutLog, setWorkoutLog] = useState({});
+  // Personal records { [exerciseName]: { weight, reps, date } }
+  const [prs, setPrs] = useState({});
+  // Body weight log { 'YYYY-MM-DD': kg }
+  const [bodyWeightLog, setBodyWeightLog] = useState({});
 
   const [stitchThemeId, setStitchThemeId] = useState('romer');
   const activeStitch = STITCH_THEMES[stitchThemeId] || STITCH_THEMES.romer;
@@ -390,6 +396,9 @@ function App() {
 
   // Inline Edits
   const [renamingExId, setRenamingExId] = useState(null);
+  const [addExOpen, setAddExOpen] = useState(false);
+  const [addExDraft, setAddExDraft] = useState({ name: '', muscle: 'CHEST', sets: 3 });
+  const [bwInput, setBwInput] = useState('');
   const [renameExDraft, setRenameExDraft] = useState('');
   const [editingNutId, setEditingNutId] = useState(null);
   const [nutDraft, setNutDraft] = useState({ name: '', amount: '', protein: 0 });
@@ -439,6 +448,9 @@ function App() {
       setWaterLiters(typeof v.waterLiters === 'number' ? v.waterLiters : 1.5);
       setReadiness(v.readiness || { sleepHours: 7.5, energy: 8 });
       if (v.dailyHistory) setDailyHistory(v.dailyHistory);
+      if (v.workoutLog) setWorkoutLog(v.workoutLog);
+      if (v.prs) setPrs(v.prs);
+      if (v.bodyWeightLog) setBodyWeightLog(v.bodyWeightLog);
       if (v.aiMessages?.length) setAiMessages(v.aiMessages);
       if (v.geminiApiKey) setGeminiApiKey(v.geminiApiKey);
       if (v.stitchThemeId) setStitchThemeId(v.stitchThemeId);
@@ -502,6 +514,9 @@ function App() {
       waterLiters: next.waterLiters ?? waterLiters,
       readiness: next.readiness ?? readiness,
       dailyHistory: next.dailyHistory ?? dailyHistory,
+      workoutLog: next.workoutLog ?? workoutLog,
+      prs: next.prs ?? prs,
+      bodyWeightLog: next.bodyWeightLog ?? bodyWeightLog,
       aiMessages: next.aiMessages ?? aiMessages,
       geminiApiKey: next.geminiApiKey ?? geminiApiKey,
       stitchThemeId: next.stitchThemeId ?? stitchThemeId,
@@ -714,6 +729,31 @@ function App() {
     return days;
   }, [dailyHistory, todayStr]);
 
+  // Progressive overload: weekly training volume per muscle (kg lifted, last 7 days)
+  const weekVolume = useMemo(() => {
+    const per = {};
+    for (let i = 0; i < 7; i += 1) {
+      const d = new Date();
+      d.setDate(d.getDate() - i);
+      const dayLog = workoutLog[d.toISOString().split('T')[0]] || {};
+      Object.values(dayLog).forEach((e) => { per[e.muscle] = (per[e.muscle] || 0) + e.volume; });
+    }
+    return Object.entries(per).sort((a, b) => b[1] - a[1]);
+  }, [workoutLog, todayStr]);
+
+  // Personal records sorted by load
+  const prList = useMemo(
+    () => Object.entries(prs).sort((a, b) => Number(b[1].weight) - Number(a[1].weight)).slice(0, 6),
+    [prs]
+  );
+
+  // Body weight trend (last 10 entries, chronological)
+  const bwTrend = useMemo(
+    () => Object.entries(bodyWeightLog).sort((a, b) => (a[0] < b[0] ? -1 : 1)).slice(-10),
+    [bodyWeightLog]
+  );
+
+
 
   const bmiVal = ((Number(profile.weightKg) || 70) / Math.pow((Number(profile.heightCm) || 175) / 100, 2)).toFixed(1);
   const calendarDays = useMemo(() => getMonthDays(calMonthDate.year, calMonthDate.month), [calMonthDate]);
@@ -722,6 +762,8 @@ function App() {
   // Set & Routine Mutations
   const toggleSetDone = (exId, setId) => {
     let completedNow = false;
+    let completedSet = null;
+    let completedEx = null;
     const nextPlan = {
       ...gymPlan,
       [selectedDay]: {
@@ -733,7 +775,7 @@ function App() {
             sets: ex.sets.map((s) => {
               if (s.id !== setId) return s;
               const nextDone = !s.done;
-              if (nextDone) completedNow = true;
+              if (nextDone) { completedNow = true; completedSet = s; completedEx = ex; }
               return { ...s, done: nextDone };
             })
           };
@@ -743,6 +785,41 @@ function App() {
     setGymPlan(nextPlan);
     persistVault({ gymPlan: nextPlan });
     if (completedNow && !currentDayPlan.isRunningDay) startTimer(90, 'REST_TIMER');
+
+    // Progressive-overload engine: record volume + detect PRs on every completed working set
+    if (completedNow && completedSet && !completedSet.isWarmup && completedEx && !currentDayPlan.isRunningDay) {
+      const weight = Number(completedSet.weight) || 0;
+      const reps = Number(completedSet.reps) || 0;
+      if (weight > 0) {
+        const vol = weight * reps;
+        // 1) daily workout log
+        setWorkoutLog((prevLog) => {
+          const dayLog = { ...(prevLog[todayStr] || {}) };
+          const prevEx = dayLog[completedEx.name] || { muscle: completedEx.muscle, volume: 0, topWeight: 0, topReps: 0 };
+          dayLog[completedEx.name] = {
+            muscle: completedEx.muscle,
+            volume: prevEx.volume + vol,
+            topWeight: Math.max(prevEx.topWeight, weight),
+            topReps: weight >= prevEx.topWeight ? reps : prevEx.topReps,
+          };
+          const nextLog = { ...prevLog, [todayStr]: dayLog };
+          persistVault({ workoutLog: nextLog });
+          return nextLog;
+        });
+        // 2) PR detection → KRONOS announces it
+        setPrs((prevPrs) => {
+          const prev = prevPrs[completedEx.name];
+          if (!prev || weight > Number(prev.weight)) {
+            const nextPrs = { ...prevPrs, [completedEx.name]: { weight, reps, date: todayStr } };
+            persistVault({ prs: nextPrs });
+            const label = prev ? `PR // ${completedEx.name.toUpperCase()}: ${weight}KG x${reps} (prev ${prev.weight}KG)` : `FIRST LOG // ${completedEx.name.toUpperCase()}: ${weight}KG x${reps}`;
+            setAiMessages((prevMsgs) => [...prevMsgs, { role: 'assistant', text: `🔥 ${label} — progressive overload detected. Keep the jump small and clean next week.` }]);
+            return nextPrs;
+          }
+          return prevPrs;
+        });
+      }
+    }
   };
 
   const adjustSetMetric = (exId, setId, field, delta) => {
@@ -799,15 +876,17 @@ function App() {
     setAiLoading(true);
 
     const ctx = `Athlete:${profile.fullName},${profile.weightKg}kg,Gym:${profile.gymTime},Day:${selectedDay}(${currentDayPlan.splitName}),Protein:${progressStats.loggedProtein}/${profile.targetProtein}g,Water:${waterLiters}L,Score:${progressStats.percentage}%`;
-    const sys = 'You are KRONOS AI inside AETHER OS. Reply in <=3 crisp bullets (<60 words). If asked to add food/exercise/task, end with ACTION:{"type":"ADD_FOOD","name":"...","amount":"...","protein":18} or ADD_EXERCISE or ADD_TASK.';
+    const sys = 'You are KRONOS AI, coach inside AETHER OS. Reply in <=3 crisp bullets (<60 words). You can ACT on commands by ending your reply with exactly one ACTION:{...} JSON:\n- ADD_FOOD {"type":"ADD_FOOD","name":"...","amount":"...","protein":18}\n- ADD_TASK {"type":"ADD_TASK","title":"..."}\n- ADD_EXERCISE {"type":"ADD_EXERCISE","name":"...","muscle":"CHEST|BACK|LEGS|SHOULDERS|ARMS|CORE","sets":3}\n- COMPLETE_TASK {"type":"COMPLETE_TASK","title":"..."}\n- SET_WATER {"type":"SET_WATER","liters":2.5}\n- LOG_WEIGHT {"type":"LOG_WEIGHT","kg":70.4}\nUse an ACTION whenever the user asks you to add/do/log something.';
 
     const askKronos = async () => {
+      // conversation memory: last 6 turns (excluding the just-asked question)
+      const history = aiMessages.slice(-6).map((m) => ({ role: m.role === 'user' ? 'user' : 'model', text: m.text }));
       // 1) AETHER backend proxy — server holds the real key, nothing exposed client-side
       if (authUser?.token) {
         const r = await fetch(`${API_URL}/api/ai/chat`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authUser.token}` },
-          body: JSON.stringify({ q, ctx })
+          body: JSON.stringify({ q, ctx, history })
         });
         const d = await r.json();
         if (r.ok && d.reply) { setApiKeyStatus('valid'); return d.reply; }
@@ -851,6 +930,35 @@ function App() {
               setTasks(nextTasks);
               persistVault({ tasks: nextTasks });
               clean += `\nEXECUTED // Added task "${act.title}".`;
+            } else if (act.type === 'COMPLETE_TASK' && act.title) {
+              const t = act.title.toLowerCase();
+              const nextTasks = tasks.map((x) => (x.title.toLowerCase().includes(t) ? { ...x, done: true } : x));
+              const changed = nextTasks.some((x, i) => x.done !== tasks[i].done);
+              setTasks(nextTasks);
+              persistVault({ tasks: nextTasks });
+              clean += changed ? `\nEXECUTED // Task completed.` : `\nNOT_FOUND // No matching task.`;
+            } else if (act.type === 'SET_WATER' && Number(act.liters) > 0) {
+              const l = Math.min(10, Math.max(0, Number(act.liters)));
+              setWaterLiters(l);
+              persistVault({ waterLiters: l });
+              clean += `\nEXECUTED // Water set to ${l}L.`;
+            } else if (act.type === 'LOG_WEIGHT' && Number(act.kg) > 0) {
+              const kg = Math.round(Number(act.kg) * 10) / 10;
+              const nextProfile = { ...profile, weightKg: kg };
+              setProfile(nextProfile);
+              const nextWl = { ...bodyWeightLog, [todayStr]: kg };
+              setBodyWeightLog(nextWl);
+              persistVault({ profile: nextProfile, bodyWeightLog: nextWl });
+              clean += `\nEXECUTED // Weight logged: ${kg}kg.`;
+            } else if (act.type === 'ADD_EXERCISE' && act.name) {
+              const MUSCLES = ['CHEST', 'BACK', 'LEGS', 'SHOULDERS', 'ARMS', 'CORE'];
+              const muscle = MUSCLES.includes(String(act.muscle).toUpperCase()) ? String(act.muscle).toUpperCase() : 'ARMS';
+              const nSets = Math.min(6, Math.max(1, Number(act.sets) || 3));
+              const newEx = { id: `ex-${Date.now()}`, name: act.name, muscle, lastBest: '—', sets: Array.from({ length: nSets }, (_, i) => ({ id: `s${i}-${Date.now()}`, weight: 20, reps: 10, done: false })) };
+              const nextPlan = { ...gymPlan, [selectedDay]: { ...currentDayPlan, exercises: [...currentDayPlan.exercises, newEx] } };
+              setGymPlan(nextPlan);
+              persistVault({ gymPlan: nextPlan });
+              clean += `\nEXECUTED // Added ${act.name} (${muscle}) to ${selectedDay}.`;
             }
           } catch {}
         }
@@ -1344,6 +1452,16 @@ function App() {
                             <button onClick={() => { setRenamingExId(ex.id); setRenameExDraft(ex.name); }} className="p-1 text-zinc-500 hover:text-white cursor-pointer">
                               <Icons.Edit3 className="w-3.5 h-3.5" />
                             </button>
+                            <button
+                              onClick={() => {
+                                const nextPlan = { ...gymPlan, [selectedDay]: { ...currentDayPlan, exercises: currentDayPlan.exercises.filter((item) => item.id !== ex.id) } };
+                                setGymPlan(nextPlan);
+                                persistVault({ gymPlan: nextPlan });
+                              }}
+                              className="p-1 text-zinc-600 hover:text-red-400 cursor-pointer"
+                            >
+                              <Icons.Trash2 className="w-3.5 h-3.5" />
+                            </button>
                             {!currentDayPlan.isRunningDay && (
                               <button onClick={() => setPlateCalcModal({ exId: ex.id, name: ex.name, weight: Number(topSet.weight) || 40 })} className="p-1 text-zinc-500 hover:text-white cursor-pointer">
                                 <Icons.Disc className="w-3.5 h-3.5" />
@@ -1411,6 +1529,153 @@ function App() {
                   </div>
                 );
               })}
+            </div>
+
+            {/* Add Custom Exercise */}
+            {addExOpen ? (
+              <div className="bg-[#09090B] border border-[#27272A] rounded-lg p-4 space-y-2">
+                <input
+                  value={addExDraft.name}
+                  onChange={(e) => setAddExDraft({ ...addExDraft, name: e.target.value })}
+                  placeholder="Exercise name (e.g. Incline Dumbbell Press)"
+                  className="w-full bg-[#050505] border border-[#27272A] rounded px-3 py-2 text-sm text-white placeholder-zinc-600 outline-none focus:border-zinc-500"
+                />
+                <div className="flex gap-2">
+                  <select
+                    value={addExDraft.muscle}
+                    onChange={(e) => setAddExDraft({ ...addExDraft, muscle: e.target.value })}
+                    className="bg-[#050505] border border-[#27272A] rounded px-2 py-2 text-xs font-mono text-white outline-none cursor-pointer"
+                  >
+                    {['CHEST', 'BACK', 'LEGS', 'SHOULDERS', 'ARMS', 'CORE'].map((m) => <option key={m} value={m}>{m}</option>)}
+                  </select>
+                  <input
+                    type="number" min="1" max="6"
+                    value={addExDraft.sets}
+                    onChange={(e) => setAddExDraft({ ...addExDraft, sets: Number(e.target.value) })}
+                    className="w-20 bg-[#050505] border border-[#27272A] rounded px-2 py-2 text-xs font-mono text-white outline-none"
+                  />
+                  <button
+                    onClick={() => {
+                      if (!addExDraft.name.trim()) return;
+                      const nSets = Math.min(6, Math.max(1, addExDraft.sets || 3));
+                      const newEx = { id: `ex-${Date.now()}`, name: addExDraft.name.trim(), muscle: addExDraft.muscle, lastBest: '—', sets: Array.from({ length: nSets }, (_, i) => ({ id: `s${i}-${Date.now()}`, weight: 20, reps: 10, done: false })) };
+                      const nextPlan = { ...gymPlan, [selectedDay]: { ...currentDayPlan, exercises: [...currentDayPlan.exercises, newEx] } };
+                      setGymPlan(nextPlan);
+                      persistVault({ gymPlan: nextPlan });
+                      setAddExDraft({ name: '', muscle: 'CHEST', sets: 3 });
+                      setAddExOpen(false);
+                    }}
+                    className="flex-1 py-2 rounded bg-white text-[#050505] text-xs font-semibold cursor-pointer"
+                  >ADD TO {selectedDay.toUpperCase()}</button>
+                  <button onClick={() => setAddExOpen(false)} className="px-3 py-2 rounded bg-[#111114] text-zinc-400 text-xs border border-[#27272A] cursor-pointer">CANCEL</button>
+                </div>
+              </div>
+            ) : (
+              <button onClick={() => setAddExOpen(true)} className="w-full py-2.5 rounded-lg border border-dashed border-[#27272A] text-zinc-500 hover:text-white hover:border-zinc-500 text-xs font-mono cursor-pointer transition-colors">
+                + ADD CUSTOM EXERCISE TO {selectedDay.toUpperCase()}
+              </button>
+            )}
+
+            {/* Progress Engine */}
+            <div className="bg-[#09090B] border border-[#1A1A1E] rounded-lg p-5">
+              <div className="flex items-center justify-between mb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 rounded bg-[#121215] border border-[#27272A]">
+                    <Icons.TrendingUp className="w-4 h-4" style={{ color: activeStitch.accent }} />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-semibold text-white">Progress Engine</h2>
+                    <p className="font-mono text-[10px] text-zinc-500">7D VOLUME • PRs • BODYWEIGHT</p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => {
+                    const prStr = prList.map(([n, p]) => `${n}:${p.weight}kg`).join(', ') || 'none yet';
+                    const volStr = weekVolume.map(([m, v]) => `${m}:${Math.round(v)}kg`).join(', ') || 'none yet';
+                    const cons = last7Trend.filter((d) => d.score > 0).length;
+                    handleAskAi(`WEEKLY REPORT. Consistency: ${cons}/7 days trained. Weekly volume by muscle: ${volStr}. Current PRs: ${prStr}. Protein target: ${profile.targetProtein}g/day. Analyze my week: what is progressing, what is lagging, and give me ONE focus for next week.`);
+                  }}
+                  className="px-3 py-1.5 rounded font-mono text-[10px] font-semibold cursor-pointer transition-opacity hover:opacity-80"
+                  style={{ backgroundColor: activeStitch.accentSoft, color: activeStitch.accent, border: `1px solid ${activeStitch.accentBorder}` }}
+                >⚡ WEEKLY REPORT</button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {/* Weekly volume per muscle */}
+                <div>
+                  <p className="font-mono text-[9px] text-zinc-500 mb-2 tracking-widest">7-DAY VOLUME BY MUSCLE</p>
+                  {weekVolume.length === 0 ? (
+                    <p className="text-[11px] text-zinc-600 font-mono">Log sets to build your volume chart.</p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {weekVolume.map(([muscle, vol]) => {
+                        const max = weekVolume[0][1] || 1;
+                        return (
+                          <div key={muscle} className="flex items-center gap-2">
+                            <span className="w-16 font-mono text-[10px] text-zinc-400">{muscle}</span>
+                            <div className="flex-1 h-3 rounded-sm bg-[#141417] overflow-hidden">
+                              <div className="h-full transition-all duration-300" style={{ width: `${Math.round((vol / max) * 100)}%`, backgroundColor: activeStitch.accent, opacity: 0.75 }} />
+                            </div>
+                            <span className="w-14 text-right font-mono text-[10px] text-zinc-400">{Math.round(vol)}kg</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* PRs + Body weight */}
+                <div>
+                  <p className="font-mono text-[9px] text-zinc-500 mb-2 tracking-widest">PERSONAL RECORDS</p>
+                  {prList.length === 0 ? (
+                    <p className="text-[11px] text-zinc-600 font-mono">Complete sets to set your first PRs.</p>
+                  ) : (
+                    <div className="space-y-1 mb-3">
+                      {prList.map(([name, p]) => (
+                        <div key={name} className="flex items-center justify-between font-mono text-[10px]">
+                          <span className="text-zinc-300 truncate mr-2">{name}</span>
+                          <span className="text-zinc-400 whitespace-nowrap"><strong className="text-white">{p.weight}kg</strong> ×{p.reps}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <p className="font-mono text-[9px] text-zinc-500 mb-1.5 tracking-widest">BODYWEIGHT // {profile.weightKg}KG</p>
+                  <div className="flex gap-1.5 mb-2">
+                    <input
+                      type="number" step="0.1" placeholder="today kg"
+                      value={bwInput}
+                      onChange={(e) => setBwInput(e.target.value)}
+                      className="flex-1 bg-[#050505] border border-[#27272A] rounded px-2 py-1.5 text-xs font-mono text-white outline-none focus:border-zinc-500"
+                    />
+                    <button
+                      onClick={() => {
+                        const kg = Number(bwInput);
+                        if (!(kg > 30 && kg < 300)) return;
+                        setBwInput('');
+                        const nextWl = { ...bodyWeightLog, [todayStr]: Math.round(kg * 10) / 10 };
+                        setBodyWeightLog(nextWl);
+                        const nextProfile = { ...profile, weightKg: Math.round(kg * 10) / 10 };
+                        setProfile(nextProfile);
+                        persistVault({ bodyWeightLog: nextWl, profile: nextProfile });
+                      }}
+                      className="px-3 py-1.5 rounded bg-white text-[#050505] text-xs font-semibold cursor-pointer"
+                    >LOG</button>
+                  </div>
+                  {bwTrend.length > 1 && (
+                    <div className="flex items-end gap-0.5 h-10">
+                      {(() => {
+                        const vals = bwTrend.map(([, kg]) => Number(kg));
+                        const min = Math.min(...vals), max = Math.max(...vals), range = max - min || 1;
+                        return bwTrend.map(([ds, kg]) => (
+                          <div key={ds} className="flex-1 flex flex-col items-center" title={`${ds}: ${kg}kg`}>
+                            <div className="w-full rounded-sm" style={{ height: `${Math.round((8 + ((Number(kg) - min) / range) * 92))}%`, backgroundColor: activeStitch.accent, opacity: 0.7 }} />
+                          </div>
+                        ));
+                      })()}
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
 
             {/* Daily Fuel Stack */}
