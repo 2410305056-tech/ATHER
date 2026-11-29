@@ -604,7 +604,14 @@
       };
 
       useEffect(() => {
-        if (authUser) hydrateVault(authUser);
+        if (!authUser) return;
+        if (!authUser.token) {
+          // Stale pre-backend session (no JWT) — force fresh sign-in so vault sync & KRONOS work
+          localStorage.removeItem(SESSION_KEY);
+          setAuthUser(null);
+          return;
+        }
+        hydrateVault(authUser);
       }, []);
 
       const persistVault = (next = {}) => {
