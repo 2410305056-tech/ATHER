@@ -264,6 +264,7 @@ const DEFAULT_GEMINI_KEY = ''; // key lives on the AETHER backend now — paste 
 // AETHER OS backend (auth + vault sync + KRONOS AI proxy).
 // Override anytime from the browser console: localStorage.setItem('aether_api_url', 'https://...')
 const API_URL = localStorage.getItem('aether_api_url') || import.meta.env.VITE_API_URL || 'https://aether-os-api.onrender.com';
+const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || '1066587627293-vlkh2dvdeqo2mifj7micmj67qesi1h0o.apps.googleusercontent.com';
 
 const getTodayDateStr = () => new Date().toISOString().split('T')[0];
 
@@ -522,24 +523,35 @@ function App() {
     hydrateVault(session);
   };
 
-  const handleGoogleAuth = async () => {
-    const email = loginEmail.trim().toLowerCase() || 'athlete.google@aether.os';
-    const displayName = loginName.trim() || email.split('@')[0];
-    // Server-backed: upserts a matching account so the vault syncs across devices
-    try {
-      const res = await fetch(`${API_URL}/api/auth/google`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, displayName })
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Server auth failed');
-      startSession({ uid: data.user.uid, email, displayName: data.user.displayName, token: data.token });
+  // Real Google Sign-In via Google Identity Services:
+  // Google returns a signed ID token → backend verifies it with Google → app JWT issued.
+  const handleGoogleAuth = () => {
+    const gsi = typeof window !== 'undefined' && window.google?.accounts?.id;
+    if (!gsi) {
+      setAuthError('Google Sign-In could not load. Check your connection or use email below.');
       return;
+    }
+    try {
+      window.google.accounts.id.initialize({
+        client_id: GOOGLE_CLIENT_ID,
+        callback: async (response) => {
+          try {
+            const res = await fetch(`${API_URL}/api/auth/google-id`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ credential: response.credential })
+            });
+            const data = await res.json();
+            if (!res.ok) { setAuthError(data.error || 'Google Sign-In failed.'); return; }
+            startSession({ uid: data.user.uid, email: data.user.email, displayName: data.user.displayName, token: data.token });
+          } catch {
+            setAuthError('Could not reach AETHER backend. Use email sign-in.');
+          }
+        }
+      });
+      window.google.accounts.id.prompt();
     } catch {
-      // Offline fallback: local-only session (no cross-device sync)
-      const uid = `google_${btoa(email).replace(/[^a-zA-Z0-9]/g, '').slice(0, 16)}`;
-      startSession({ uid, email, displayName });
+      setAuthError('Google Sign-In failed to open. Try again or use email below.');
     }
   };
 
