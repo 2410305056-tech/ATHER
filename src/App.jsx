@@ -512,7 +512,6 @@ function App() {
           .then((r) => (r.ok ? console.log('[AETHER] vault synced') : console.warn('[AETHER] vault sync failed', r.status)))
           .catch(() => console.warn('[AETHER] vault sync offline — will retry on next change'));
       }, 800);
-      void uid;
     }
   };
 
