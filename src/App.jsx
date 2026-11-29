@@ -454,15 +454,25 @@ function App() {
 
   const hydrateVault = (session) => {
     if (!session?.uid) return;
-    // local cache renders instantly
-    applyVault(loadAccountVault(session.uid), session);
+    // local cache renders instantly — but corrupt/incompatible cache data must
+    // never crash the app: discard and fall back to defaults
+    const safeApply = (v) => {
+      try {
+        applyVault(v, session);
+      } catch (e) {
+        console.warn('[AETHER] vault data incompatible — resetting this cache', e);
+        try { localStorage.removeItem(`${VAULT_PREFIX}_${session.uid}`); } catch {}
+        try { applyVault(null, session); } catch {}
+      }
+    };
+    safeApply(loadAccountVault(session.uid));
     // server vault is the source of truth
     if (session.token) {
       fetch(`${API_URL}/api/vault`, { headers: { Authorization: `Bearer ${session.token}` } })
         .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
         .then(({ vault }) => {
           if (vault && Object.keys(vault).length) {
-            applyVault(vault, session);
+            safeApply(vault);
             try { localStorage.setItem(`${VAULT_PREFIX}_${session.uid}`, JSON.stringify(vault)); } catch {}
           }
         })
