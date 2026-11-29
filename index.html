@@ -395,7 +395,10 @@
     const VAULT_PREFIX = 'aether_standalone_vault_v1';
     const REGISTRY_KEY = 'aether_standalone_registry_v1';
     const SESSION_KEY = 'aether_standalone_session_v1';
-    const DEFAULT_GEMINI_KEY = 'AQ.Ab8RN6L4eLAFIOJzmeD5m_mfx74S63q7dJoGPFJ22trsce3qDw';
+    const DEFAULT_GEMINI_KEY = ''; // key lives on the AETHER backend now — paste a personal key here only as an offline fallback
+    // AETHER OS backend (auth + vault sync + KRONOS AI proxy).
+    // Override anytime from the browser console: localStorage.setItem('aether_api_url', 'https://...')
+    const API_URL = localStorage.getItem('aether_api_url') || 'http://localhost:4001';
 
     const getTodayDateStr = () => new Date().toISOString().split('T')[0];
 
@@ -557,11 +560,10 @@
 
       const workspaceRef = useRef(null);
       const fileImportRef = useRef(null);
+      const vaultSyncTimer = useRef(null);
 
-      // Hydrate Vault on Login
-      const hydrateVault = (session) => {
-        if (!session?.uid) return;
-        const v = loadAccountVault(session.uid);
+      // Hydrate Vault on Login — server first (Supabase), local cache as fallback
+      const applyVault = (v, session) => {
         if (v) {
           setProfile(v.profile || { ...DEFAULT_PROFILE, fullName: session.displayName });
           setGymPlan(v.gymPlan || DEFAULT_GYM_PLAN);
@@ -580,6 +582,24 @@
           setChores(DEFAULT_CHORES);
           setTasks(DEFAULT_TASKS);
           setWaterLiters(1.5);
+        }
+      };
+
+      const hydrateVault = (session) => {
+        if (!session?.uid) return;
+        // local cache renders instantly
+        applyVault(loadAccountVault(session.uid), session);
+        // server vault is the source of truth
+        if (session.token) {
+          fetch(`${API_URL}/api/vault`, { headers: { Authorization: `Bearer ${session.token}` } })
+            .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+            .then(({ vault }) => {
+              if (vault && Object.keys(vault).length) {
+                applyVault(vault, session);
+                try { localStorage.setItem(`${VAULT_PREFIX}_${session.uid}`, JSON.stringify(vault)); } catch {}
+              }
+            })
+            .catch(() => {}); // offline — local cache already applied
         }
       };
 
@@ -605,19 +625,52 @@
         try {
           localStorage.setItem(`${VAULT_PREFIX}_${authUser.uid}`, JSON.stringify(payload));
         } catch {}
+        // Debounced server sync (Supabase via AETHER backend) — local write stays instant/offline-safe
+        if (authUser.token) {
+          clearTimeout(vaultSyncTimer.current);
+          const token = authUser.token;
+          vaultSyncTimer.current = setTimeout(() => {
+            fetch(`${API_URL}/api/vault`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+              body: JSON.stringify(payload)
+            })
+              .then((r) => (r.ok ? console.log('[AETHER] vault synced') : console.warn('[AETHER] vault sync failed', r.status)))
+              .catch(() => console.warn('[AETHER] vault sync offline — will retry on next change'));
+          }, 800);
+          void uid;
+        }
       };
 
       // Auth Handlers
-      const handleGoogleAuth = () => {
-        const email = loginEmail.trim().toLowerCase() || 'athlete.google@aether.os';
-        const uid = `google_${btoa(email).replace(/[^a-zA-Z0-9]/g, '').slice(0, 16)}`;
-        const session = { uid, email, displayName: loginName.trim() || email.split('@')[0] };
+      const startSession = (session) => {
         setAuthUser(session);
         localStorage.setItem(SESSION_KEY, JSON.stringify(session));
         hydrateVault(session);
       };
 
-      const handleEmailPassAuth = (e) => {
+      const handleGoogleAuth = async () => {
+        const email = loginEmail.trim().toLowerCase() || 'athlete.google@aether.os';
+        const displayName = loginName.trim() || email.split('@')[0];
+        // Server-backed: upserts a matching account so the vault syncs across devices
+        try {
+          const res = await fetch(`${API_URL}/api/auth/google`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email, displayName })
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Server auth failed');
+          startSession({ uid: data.user.uid, email, displayName: data.user.displayName, token: data.token });
+          return;
+        } catch {
+          // Offline fallback: local-only session (no cross-device sync)
+          const uid = `google_${btoa(email).replace(/[^a-zA-Z0-9]/g, '').slice(0, 16)}`;
+          startSession({ uid, email, displayName });
+        }
+      };
+
+      const handleEmailPassAuth = async (e) => {
         e.preventDefault();
         setAuthError('');
         const email = loginEmail.trim().toLowerCase();
@@ -627,6 +680,23 @@
           setAuthError('Enter email and a password of at least 6 characters.');
           return;
         }
+
+        // Server-backed auth (bcrypt + JWT + Supabase vault sync)
+        try {
+          const endpoint = authMode === 'register' ? '/api/auth/register' : '/api/auth/login';
+          const res = await fetch(`${API_URL}${endpoint}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email, password: pass, displayName: name })
+          });
+          const data = await res.json();
+          if (!res.ok) { setAuthError(data.error || 'Authentication failed.'); return; }
+          startSession({ uid: data.user.uid, email, displayName: data.user.displayName, token: data.token });
+          return;
+        } catch {
+          // Server unreachable → local registry fallback (offline mode)
+        }
+
         const reg = JSON.parse(localStorage.getItem(REGISTRY_KEY) || '{}');
         const passHash = btoa(`${email}::${pass}`);
 
@@ -638,10 +708,7 @@
           const uid = `usr_${btoa(email).replace(/[^a-zA-Z0-9]/g, '').slice(0, 16)}`;
           reg[email] = { uid, displayName: name, passHash };
           localStorage.setItem(REGISTRY_KEY, JSON.stringify(reg));
-          const session = { uid, email, displayName: name };
-          setAuthUser(session);
-          localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-          hydrateVault(session);
+          startSession({ uid, email, displayName: name });
         } else {
           const existing = reg[email];
           if (!existing) {
@@ -652,10 +719,7 @@
             setAuthError('Incorrect password. Access denied.');
             return;
           }
-          const session = { uid: existing.uid, email, displayName: existing.displayName };
-          setAuthUser(session);
-          localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-          hydrateVault(session);
+          startSession({ uid: existing.uid, email, displayName: existing.displayName });
         }
       };
 
@@ -823,7 +887,19 @@
         const ctx = `Athlete:${profile.fullName},${profile.weightKg}kg,Gym:${profile.gymTime},Day:${selectedDay}(${currentDayPlan.splitName}),Protein:${progressStats.loggedProtein}/${profile.targetProtein}g,Water:${waterLiters}L,Score:${progressStats.percentage}%`;
         const sys = 'You are KRONOS AI inside AETHER OS. Reply in <=3 crisp bullets (<60 words). If asked to add food/exercise/task, end with ACTION:{"type":"ADD_FOOD","name":"...","amount":"...","protein":18} or ADD_EXERCISE or ADD_TASK.';
 
-        try {
+        const askKronos = async () => {
+          // 1) AETHER backend proxy — server holds the real key, nothing exposed client-side
+          if (authUser?.token) {
+            const r = await fetch(`${API_URL}/api/ai/chat`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authUser.token}` },
+              body: JSON.stringify({ q, ctx })
+            });
+            const d = await r.json();
+            if (r.ok && d.reply) { setApiKeyStatus('valid'); return d.reply; }
+            throw new Error(d.error || 'Backend AI unavailable');
+          }
+          // 2) Personal key fallback (used when backend unreachable or no session token)
           const res = await fetch(
             `https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent?key=${encodeURIComponent(geminiApiKey.trim())}`,
             {
@@ -837,8 +913,14 @@
           );
           const data = await res.json();
           const reply = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-          if (res.ok && reply) {
-            setApiKeyStatus('valid');
+          if (!res.ok || !reply) throw new Error('Fallback');
+          setApiKeyStatus('valid');
+          return reply;
+        };
+
+        try {
+          const reply = await askKronos();
+          {
             let clean = reply;
             const m = reply.match(/ACTION:\s*(\{.*\})/);
             if (m) {
@@ -859,8 +941,6 @@
               } catch {}
             }
             setAiMessages((prev) => [...prev, { role: 'assistant', text: clean }]);
-          } else {
-            throw new Error('Fallback');
           }
         } catch {
           const fallback = `• TELEMETRY (${selectedDay}): ${progressStats.gymDone}/${progressStats.gymTotal} sets logged, ${progressStats.loggedProtein}g/${profile.targetProtein}g protein, ${waterLiters}L water.\n• ACTION: Complete Sprouts, Boiled Eggs & Creatine before your ${profile.gymTime} training window.`;
